@@ -62,6 +62,7 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
 
   this->node->declare_parameter<bool>("vio.normal_en", true);
   this->node->declare_parameter<bool>("vio.inverse_composition_en", false);
+  this->node->declare_parameter<bool>("vio.enable_visual_processing", true);
   this->node->declare_parameter<bool>("vio.enable_ekf_update", true);
   this->node->declare_parameter<int>("vio.max_iterations", 5);
   this->node->declare_parameter<int>("vio.img_point_cov", 100);
@@ -129,6 +130,7 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
 
   this->node->get_parameter("vio.normal_en", normal_en);
   this->node->get_parameter("vio.inverse_composition_en", inverse_composition_en);
+  this->node->get_parameter("vio.enable_visual_processing", vio_visual_processing_en);
   this->node->get_parameter("vio.enable_ekf_update", vio_ekf_update_en);
   this->node->get_parameter("vio.max_iterations", max_iterations);
   this->node->get_parameter("vio.img_point_cov", IMG_POINT_COV);
@@ -220,6 +222,7 @@ void LIVMapper::initializeComponents(rclcpp::Node::SharedPtr &node)
     vio_manager->setLidarToCameraExtrinsic(cameraextrinR, cameraextrinT);
     vio_manager->state = &_state;
     vio_manager->state_propagat = &state_propagat;
+    vio_manager->enable_visual_processing = vio_visual_processing_en;
     vio_manager->enable_ekf_update = vio_ekf_update_en;
     vio_manager->max_iterations = max_iterations;
     vio_manager->img_point_cov = IMG_POINT_COV;
@@ -417,7 +420,10 @@ void LIVMapper::handleVIO()
   //   visual_sub_map->push_back(temp_map);
   // }
 
-  publish_frame_world(pubLaserCloudFullRes, vio_manager);
+  if (vio_visual_processing_en)
+  {
+    publish_frame_world(pubLaserCloudFullRes, vio_manager);
+  }
   publish_img_rgb(pubImage, vio_manager);
 
   euler_cur = RotMtoEuler(_state.rot_end);

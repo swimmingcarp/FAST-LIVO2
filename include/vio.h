@@ -98,6 +98,7 @@ public:
   vector<float> scan_value;
   vector<float> patch_buffer;
   bool normal_en, inverse_composition_en, exposure_estimate_en, raycast_en, has_ref_patch_cache;
+  bool enable_visual_processing = true;
   bool enable_ekf_update = true;
   bool ncc_en = false, colmap_output_en = false;
 

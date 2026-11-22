@@ -30,6 +30,7 @@
       feature_extract_enabled: false
 
     vio:
+      enable_visual_processing: false
       enable_ekf_update: false
       max_iterations: 5
       outlier_threshold: 500

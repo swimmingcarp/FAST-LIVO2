@@ -1792,6 +1792,7 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg, const unor
     cv::resize(img, img, cv::Size(img.cols * image_resize_factor, img.rows * image_resize_factor), 0, 0, CV_INTER_LINEAR);
   }
   img_rgb = img.clone();
+  if (!enable_visual_processing) return;
   img_cp = img.clone();
   // img_test = img.clone();
 
