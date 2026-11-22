@@ -23,13 +23,14 @@
     preprocess:
       hilti_en: false
       point_filter_num: 1
-      filter_size_surf: 0.2
+      filter_size_surf: 0.05
       lidar_type: 7
       scan_line: 96
       blind: 0.2
       feature_extract_enabled: false
 
     vio:
+      enable_ekf_update: false
       max_iterations: 5
       outlier_threshold: 500
       img_point_cov: 1000
