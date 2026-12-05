@@ -879,12 +879,17 @@ void LIVMapper::imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 {
   if (!imu_en) return;
 
-  if (last_timestamp_lidar < 0.0) return;
+  // DDS preserves order within one topic, but it does not define a global
+  // callback order across LiDAR, IMU, and image topics.  Buffer IMU samples
+  // that arrive before the first LiDAR callback instead of making estimator
+  // initialization depend on executor scheduling.  The driver timestamp
+  // workaround is the only mode that genuinely needs a LiDAR timestamp.
+  if (ros_driver_fix_en && last_timestamp_lidar < 0.0) return;
   sensor_msgs::msg::Imu::SharedPtr msg(new sensor_msgs::msg::Imu(*msg_in));
   msg->header.stamp = sec2Stamp(stamp2Sec(msg->header.stamp) - imu_time_offset);
   double timestamp = stamp2Sec(msg->header.stamp);
 
-  if (fabs(last_timestamp_lidar - timestamp) > 0.5 && (!ros_driver_fix_en))
+  if (last_timestamp_lidar >= 0.0 && fabs(last_timestamp_lidar - timestamp) > 0.5 && (!ros_driver_fix_en))
   {
     RCLCPP_WARN_THROTTLE(this->node->get_logger(), *this->node->get_clock(), 2000,
                          "IMU and LiDAR not synced! delta time: %lf .\n", last_timestamp_lidar - timestamp);
@@ -905,10 +910,12 @@ void LIVMapper::imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 
   if (last_timestamp_imu > 0.0 && timestamp > last_timestamp_imu + 0.2)
   {
-    RCLCPP_WARN(this->node->get_logger(), "imu time stamp Jumps %0.4lf seconds \n", timestamp - last_timestamp_imu);
-    mtx_buffer.unlock();
-    sig_buffer.notify_all();
-    return;
+    // A forward gap means samples are missing, not that time has looped back.
+    // Rejecting this sample without advancing last_timestamp_imu makes every
+    // later sample look like another gap and permanently stalls the frontend.
+    // Keep the boundary sample so propagation can continue deterministically;
+    // its larger dt also increases the propagated covariance.
+    RCLCPP_WARN(this->node->get_logger(), "imu time stamp gap %0.4lf seconds; continuing \n", timestamp - last_timestamp_imu);
   }
 
   last_timestamp_imu = timestamp;
@@ -955,8 +962,6 @@ void LIVMapper::img_cbk(const sensor_msgs::msg::Image::ConstSharedPtr &msg_in)
   double msg_header_time = stamp2Sec(msg->header.stamp) + img_time_offset;
   if (abs(msg_header_time - last_timestamp_img) < 0.001) return;
   RCLCPP_INFO(this->node->get_logger(), "Get image, its header time: %.6f", msg_header_time);
-  if (last_timestamp_lidar < 0) return;
-
   if (msg_header_time < last_timestamp_img)
   {
     RCLCPP_ERROR(this->node->get_logger(), "image loop back. \n");
