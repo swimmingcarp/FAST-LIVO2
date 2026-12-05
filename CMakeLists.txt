@@ -202,6 +202,19 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+# Offline rosbag replay entry point and its usage notes.  The script is kept
+# with the source tree so it can also be run directly during development.
+install(
+  PROGRAMS replay/run.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME fast_livo_replay
+)
+
+install(
+  FILES replay/README.md
+  DESTINATION share/${PROJECT_NAME}/replay
+)
+
 # Export dependencies
 ament_export_dependencies(
   rclcpp
