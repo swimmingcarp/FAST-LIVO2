@@ -313,7 +313,7 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
     from rclpy.executors import SingleThreadedExecutor
     from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
     from rclpy.serialization import deserialize_message
-    from rosbag2_interfaces.srv import Resume
+    from rosbag2_interfaces.srv import GetRate, IsPaused, Pause, Resume, SetRate, TogglePaused
     from rosgraph_msgs.msg import Clock
     from sensor_msgs.msg import Image, Imu, PointCloud2
 
@@ -395,6 +395,11 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
     published_order_hash = hashlib.sha256()
     delivered_order_hash = hashlib.sha256()
     resume_requested = False
+    playback_paused = True
+    playback_started = False
+    replay_rate = float(args.replay_rate)
+    simulated_timestamp_ns = first_timestamp_ns
+    last_wall_tick: float | None = None
 
     def stamp_ns(message: Any) -> int:
         return int(message.header.stamp.sec) * 1_000_000_000 + int(message.header.stamp.nanosec)
@@ -463,12 +468,71 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
     audit_thread = threading.Thread(target=audit_executor.spin, daemon=True)
     audit_thread.start()
 
+    def advance_simulation(now: float) -> None:
+        """Advance simulated time without tying it to one fixed wall-time epoch."""
+        nonlocal simulated_timestamp_ns, last_wall_tick
+        if playback_started and last_wall_tick is not None and not playback_paused:
+            elapsed_s = max(0.0, now - last_wall_tick)
+            simulated_timestamp_ns += int(elapsed_s * replay_rate * 1_000_000_000)
+        last_wall_tick = now
+
     def request_resume(_request: Resume.Request, response: Resume.Response) -> Resume.Response:
-        nonlocal resume_requested
+        nonlocal resume_requested, playback_paused, last_wall_tick
         resume_requested = True
+        playback_paused = False
+        last_wall_tick = time.monotonic()
+        return response
+
+    def request_pause(_request: Pause.Request, response: Pause.Response) -> Pause.Response:
+        nonlocal playback_paused
+        advance_simulation(time.monotonic())
+        playback_paused = True
+        return response
+
+    def request_toggle(
+        _request: TogglePaused.Request,
+        response: TogglePaused.Response,
+    ) -> TogglePaused.Response:
+        nonlocal resume_requested, playback_paused, last_wall_tick
+        now = time.monotonic()
+        if playback_paused:
+            resume_requested = True
+            playback_paused = False
+            last_wall_tick = now
+        else:
+            advance_simulation(now)
+            playback_paused = True
+        return response
+
+    def request_set_rate(request: SetRate.Request, response: SetRate.Response) -> SetRate.Response:
+        nonlocal replay_rate
+        requested_rate = float(request.rate)
+        if not math.isfinite(requested_rate) or requested_rate <= 0.0:
+            response.success = False
+            return response
+        advance_simulation(time.monotonic())
+        replay_rate = requested_rate
+        response.success = True
+        node.get_logger().info(f"Replay rate changed to {replay_rate:g}x")
+        return response
+
+    def request_get_rate(_request: GetRate.Request, response: GetRate.Response) -> GetRate.Response:
+        response.rate = replay_rate
+        return response
+
+    def request_is_paused(
+        _request: IsPaused.Request,
+        response: IsPaused.Response,
+    ) -> IsPaused.Response:
+        response.paused = playback_paused
         return response
 
     resume_service = node.create_service(Resume, "~/resume", request_resume)
+    pause_service = node.create_service(Pause, "~/pause", request_pause)
+    toggle_service = node.create_service(TogglePaused, "~/toggle_paused", request_toggle)
+    set_rate_service = node.create_service(SetRate, "~/set_rate", request_set_rate)
+    get_rate_service = node.create_service(GetRate, "~/get_rate", request_get_rate)
+    is_paused_service = node.create_service(IsPaused, "~/is_paused", request_is_paused)
 
     def publish_clock(timestamp_ns: int) -> None:
         clock = Clock()
@@ -499,6 +563,8 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
                 # second one proves that the frontend has matched.
                 if all(count >= 2 for count in subscription_counts.values()):
                     playback_start = now
+                    playback_started = True
+                    last_wall_tick = now
                     next_clock_publish = now
                     publish_clock(first_timestamp_ns)
                     node.get_logger().info(
@@ -517,11 +583,14 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
                     return 1
                 continue
 
-            elapsed_ns = int((now - playback_start) * args.replay_rate * 1_000_000_000)
-            simulated_timestamp_ns = first_timestamp_ns + elapsed_ns
+            advance_simulation(now)
             if now >= next_clock_publish:
                 publish_clock(simulated_timestamp_ns)
                 next_clock_publish = now + clock_period
+
+            if playback_paused:
+                time.sleep(min(clock_period, 0.01))
+                continue
 
             while queued and queued[0][0] <= simulated_timestamp_ns:
                 timestamp_ns, _topic_order, sequence, topic, serialized = heapq.heappop(queued)
@@ -545,11 +614,11 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
                 exit_code = 0 if delivered_counts == published_counts else 2
                 break
 
-            next_message_time = (
-                playback_start
-                + (queued[0][0] - first_timestamp_ns) / 1_000_000_000 / args.replay_rate
+            seconds_until_message = max(
+                0.0,
+                (queued[0][0] - simulated_timestamp_ns) / 1_000_000_000 / replay_rate,
             )
-            time.sleep(max(0.0, min(clock_period, next_message_time - time.monotonic())))
+            time.sleep(min(clock_period, seconds_until_message))
     except KeyboardInterrupt:
         exit_code = 130
     finally:
@@ -581,6 +650,11 @@ def play_deterministic_bag(args: argparse.Namespace) -> int:
         # Keep these alive until node teardown.
         _ = audit_subscriptions
         resume_service.destroy()
+        pause_service.destroy()
+        toggle_service.destroy()
+        set_rate_service.destroy()
+        get_rate_service.destroy()
+        is_paused_service.destroy()
         audit_executor.shutdown(timeout_sec=5.0)
         audit_thread.join(timeout=5.0)
         audit_node.destroy_node()

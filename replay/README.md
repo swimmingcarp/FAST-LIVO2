@@ -40,6 +40,22 @@ the frontend must produce the same result for equivalent per-topic streams.
 The default 0.5x rate keeps the measured Fairy-Orbbec frontend throughput
 ahead of playback; 1x can build a DDS backlog and lose old queued IMU samples.
 
+## Interactive replay
+
+For a direct, resizable OpenGL view instead of a rendered MP4, run:
+
+```bash
+ros2 run fast_livo fast_livo_replay_viewer \
+  ~/fast-livo-workspace/c60-20261122/02-loop
+```
+
+This starts the same audited deterministic runner, then subscribes to the live
+registered cloud, synchronized image and odometry outputs. Its Pause/Resume and
+Speed controls call the player's ROS services and advance one continuous
+simulation clock, so changing rate does not jump message timestamps. Restart
+resets FAST-LIVO2 and replays from the beginning; backward seek is deliberately
+not exposed because estimator state cannot be rewound independently of input.
+
 ## Replay the C60 suite
 
 Pass the parent directory to replay every immediate child that has a
