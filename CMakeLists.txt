@@ -215,34 +215,6 @@ install(
   DESTINATION share/${PROJECT_NAME}/replay
 )
 
-# Standalone presentation dashboard for live runs and replay-to-MP4 demos.
-install(
-  PROGRAMS demo/dashboard.py
-  DESTINATION lib/${PROJECT_NAME}
-  RENAME fast_livo_demo
-)
-
-# Resizable desktop player for recorded demos.  It provides mouse/keyboard
-# pause, seek, playback-speed selection and full-screen/windowed viewing.
-install(
-  PROGRAMS demo/player.py
-  DESTINATION lib/${PROJECT_NAME}
-  RENAME fast_livo_player
-)
-
-# Native interactive replay UI.  Point clouds are rendered directly by
-# VTK/OpenGL from live ROS topics; no MP4 or software projection is involved.
-install(
-  PROGRAMS demo/replay_viewer.py
-  DESTINATION lib/${PROJECT_NAME}
-  RENAME fast_livo_replay_viewer
-)
-
-install(
-  FILES demo/README.md
-  DESTINATION share/${PROJECT_NAME}/demo
-)
-
 # Export dependencies
 ament_export_dependencies(
   rclcpp

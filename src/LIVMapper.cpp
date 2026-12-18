@@ -1233,16 +1233,9 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 
 void LIVMapper::publish_img_rgb(const image_transport::Publisher &pubImage, VIOManagerPtr vio_manager)
 {
-  // img_cp is populated only when visual feature processing is enabled.  The
-  // synchronized input image is still available as img_rgb in LIO-only demo
-  // configurations, so never publish a zero-sized Image merely because the
-  // visual EKF is disabled.
-  const cv::Mat &img_rgb = vio_manager->img_cp.empty() ? vio_manager->img_rgb : vio_manager->img_cp;
-  if (img_rgb.empty()) return;
+  cv::Mat img_rgb = vio_manager->img_cp;
   cv_bridge::CvImage out_msg;
-  double image_time = LidarMeasures.last_lio_update_time;
-  if (!LidarMeasures.measures.empty()) image_time = LidarMeasures.measures.back().vio_time;
-  out_msg.header.stamp = sec2Stamp(image_time);
+  out_msg.header.stamp = this->node->get_clock()->now();
   // out_msg.header.frame_id = "camera_init";
   out_msg.encoding = sensor_msgs::image_encodings::BGR8;
   out_msg.image = img_rgb;
@@ -1295,36 +1288,28 @@ void LIVMapper::publish_frame_world(const rclcpp::Publisher<sensor_msgs::msg::Po
   }
 
   /*** Publish Frame ***/
-  double update_time = LidarMeasures.last_lio_update_time;
-  if (!LidarMeasures.measures.empty())
-  {
-    update_time = LidarMeasures.lio_vio_flg == VIO
-                    ? LidarMeasures.measures.back().vio_time
-                    : LidarMeasures.measures.back().lio_time;
-  }
   sensor_msgs::msg::PointCloud2 laserCloudmsg;
-  if (slam_mode_ == LIVO && LidarMeasures.lio_vio_flg == VIO && !laserCloudWorldRGB->empty())
+  if (slam_mode_ == LIVO && LidarMeasures.lio_vio_flg == VIO)
   {
     pcl::toROSMsg(*laserCloudWorldRGB, laserCloudmsg);
   }
-  else
+  if (slam_mode_ == ONLY_LIO || slam_mode_ == ONLY_LO)
   { 
-    // LIVO still executes LIO updates when visual processing is disabled (or
-    // between visual frames). Publishing an empty PointCloud2 here made
-    // /cloud_registered unusable for RViz and presentation dashboards even
-    // though the world-frame cloud was already available.
     pcl::toROSMsg(*pcl_w_wait_pub, laserCloudmsg); 
   }
-  // The cloud is expressed in the world frame at update_time.  Stamping it
-  // with publish/CPU time prevents downstream consumers from pairing it with
-  // the camera frame or odometry state that produced it, especially in replay.
-  laserCloudmsg.header.stamp = sec2Stamp(update_time);
+  laserCloudmsg.header.stamp = this->node->get_clock()->now(); //.fromSec(last_timestamp_lidar);
   laserCloudmsg.header.frame_id = "camera_init";
   pubLaserCloudFullRes->publish(laserCloudmsg);
 
   /**************** save map ****************/
   /* 1. make sure you have enough memories
   /* 2. noted that pcd save will influence the real-time performences **/
+  double update_time = 0.0;
+  if (LidarMeasures.lio_vio_flg == VIO) {
+    update_time = LidarMeasures.measures.back().vio_time;
+  } else { // LIO / LO
+    update_time = LidarMeasures.measures.back().lio_time;
+  }
   std::stringstream ss_time;
   ss_time << std::fixed << std::setprecision(6) << update_time;
 
@@ -1465,14 +1450,7 @@ void LIVMapper::publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry
 {
   odomAftMapped.header.frame_id = "camera_init";
   odomAftMapped.child_frame_id = "aft_mapped";
-  double pose_time = LidarMeasures.last_lio_update_time;
-  if (!LidarMeasures.measures.empty())
-  {
-    pose_time = LidarMeasures.lio_vio_flg == VIO
-                  ? LidarMeasures.measures.back().vio_time
-                  : LidarMeasures.measures.back().lio_time;
-  }
-  odomAftMapped.header.stamp = sec2Stamp(pose_time);
+  odomAftMapped.header.stamp = this->node->get_clock()->now(); //.ros::Time()fromSec(last_timestamp_lidar);
   set_posestamp(odomAftMapped.pose.pose);
 
   static std::shared_ptr<tf2_ros::TransformBroadcaster> br;

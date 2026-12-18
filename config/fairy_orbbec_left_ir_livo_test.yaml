@@ -73,11 +73,7 @@
       gravity_align_en: false
 
     publish:
-      # Publish the already downsampled registered scan. This flag affects only
-      # visualization/PCD output, not the points used by the LIO estimator.
-      # Publishing every dense scan makes large DDS samples drop and causes a
-      # visibly jerky 4-6 Hz demo stream even though odometry remains at 10 Hz.
-      dense_map_en: false
+      dense_map_en: true
       pub_effect_point_en: false
       pub_plane_en: false
       pub_scan_num: 1
