@@ -215,6 +215,26 @@ install(
   DESTINATION share/${PROJECT_NAME}/replay
 )
 
+# Export a deterministic replay result and its original camera stream as a
+# sensor-time MCAP for interactive Foxglove playback.
+install(
+  PROGRAMS demo/export_foxglove_mcap.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME fast_livo_export_foxglove_mcap
+)
+
+# Software cursor for remote viewers that omit the X11 hardware-cursor plane.
+install(
+  PROGRAMS demo/desktop_cursor.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME fast_livo_desktop_cursor
+)
+
+install(
+  FILES demo/README.md
+  DESTINATION share/${PROJECT_NAME}/demo
+)
+
 # Export dependencies
 ament_export_dependencies(
   rclcpp

@@ -31,6 +31,7 @@ DEFAULT_LIDAR_TOPIC = "/rslidar_points"
 DEFAULT_IMU_TOPIC = "/rslidar_imu_data"
 DEFAULT_IMAGE_TOPIC = "/orbbec/left_ir/image_raw"
 DEFAULT_ODOM_TOPIC = "/aft_mapped_to_init"
+DEFAULT_REGISTERED_CLOUD_TOPIC = "/cloud_registered"
 DEFAULT_LAUNCH = "fast_livo replay_fairy_orbbec.launch.py"
 GENERATED_OUTPUTS = (
     "input_info.txt",
@@ -276,7 +277,9 @@ def wait_for_recorder(prefix: str, topic: str, process: subprocess.Popen[Any], t
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError(f"Odometry recorder stopped during startup (exit {process.returncode})")
+            raise RuntimeError(
+                f"Replay-result recorder stopped during startup (exit {process.returncode})"
+            )
         return_code, info = run_sourced_optional(
             prefix,
             ["ros2", "topic", "info", topic],
@@ -285,7 +288,9 @@ def wait_for_recorder(prefix: str, topic: str, process: subprocess.Popen[Any], t
         if return_code == 0 and parse_count(info, "Subscription") >= 1:
             return
         time.sleep(0.25)
-    raise TimeoutError(f"Odometry recorder did not subscribe to {topic} before timeout")
+    raise TimeoutError(
+        f"Replay-result recorder did not subscribe to {topic} before timeout"
+    )
 
 
 def wait_for_service(
@@ -672,22 +677,39 @@ def select_qos_overrides(
     return generated_path
 
 
-def recorded_metrics(odom_dir: Path, odom_topic: str) -> dict[str, Any]:
+def recorded_metrics(
+    odom_dir: Path,
+    odom_topic: str,
+    registered_cloud_topic: str,
+) -> dict[str, Any]:
     if not (odom_dir / "metadata.yaml").is_file():
         return {
             "odom_message_count": 0,
             "odom_duration_s": 0.0,
             "odom_sequence_hash": None,
             "odom_serialized_hash": None,
+            "odom_header_stamp_hash": None,
+            "registered_cloud_message_count": 0,
+            "registered_cloud_header_stamp_hash": None,
         }
     metadata = load_metadata(odom_dir)
     odom = topic_metadata(metadata).get(odom_topic, {})
+    registered_cloud = topic_metadata(metadata).get(registered_cloud_topic, {})
     duration_ns = metadata.get("duration", {}).get("nanoseconds", 0)
     return {
         "odom_message_count": int(odom.get("message_count", 0)),
         "odom_duration_s": round(float(duration_ns) / 1_000_000_000.0, 6),
         "odom_sequence_hash": odometry_state_hash(odom_dir, odom_topic),
         "odom_serialized_hash": serialized_topic_hash(odom_dir, metadata, odom_topic),
+        "odom_header_stamp_hash": header_stamp_sequence_hash(
+            odom_dir, metadata, odom_topic
+        ),
+        "registered_cloud_message_count": int(
+            registered_cloud.get("message_count", 0)
+        ),
+        "registered_cloud_header_stamp_hash": header_stamp_sequence_hash(
+            odom_dir, metadata, registered_cloud_topic
+        ),
     }
 
 
@@ -768,6 +790,59 @@ def serialized_topic_hash(
     return digest.hexdigest() if message_count else None
 
 
+def serialized_header_stamp_ns(serialized_message: bytes) -> int:
+    """Read a leading std_msgs/Header timestamp from a CDR message."""
+    if len(serialized_message) < 12:
+        raise ValueError("Serialized ROS message is too short for a Header")
+    encapsulation = bytes(serialized_message[:2])
+    if encapsulation == b"\x00\x01":
+        byte_order = "<"
+    elif encapsulation == b"\x00\x00":
+        byte_order = ">"
+    else:
+        raise ValueError(f"Unsupported CDR encapsulation: {encapsulation.hex()}")
+    seconds, nanoseconds = struct.unpack_from(
+        byte_order + "iI", serialized_message, 4
+    )
+    if nanoseconds >= 1_000_000_000:
+        raise ValueError(f"Invalid Header nanoseconds field: {nanoseconds}")
+    return int(seconds) * 1_000_000_000 + int(nanoseconds)
+
+
+def header_stamp_sequence_hash(
+    bag_path: Path,
+    metadata: dict[str, Any],
+    topic_name: str,
+) -> str | None:
+    """Hash one topic's Header timestamp sequence in recorded order."""
+    relative_paths = metadata.get("relative_file_paths", [])
+    if not relative_paths:
+        relative_paths = [entry["path"] for entry in metadata.get("files", [])]
+
+    digest = hashlib.sha256()
+    message_count = 0
+    for relative_path in relative_paths:
+        database_path = bag_path / relative_path
+        with sqlite3.connect(database_path) as connection:
+            topic_rows = connection.execute(
+                "SELECT id FROM topics WHERE name = ? ORDER BY id",
+                (topic_name,),
+            ).fetchall()
+            if not topic_rows:
+                continue
+            topic_ids = [row[0] for row in topic_rows]
+            placeholders = ",".join("?" for _ in topic_ids)
+            query = (
+                "SELECT substr(data, 1, 12) FROM messages "
+                f"WHERE topic_id IN ({placeholders}) ORDER BY timestamp, id"
+            )
+            for (serialized_message,) in connection.execute(query, topic_ids):
+                timestamp_ns = serialized_header_stamp_ns(serialized_message)
+                digest.update(struct.pack("<q", timestamp_ns))
+                message_count += 1
+    return digest.hexdigest() if message_count else None
+
+
 def write_report(output_dir: Path, manifest: dict[str, Any], metrics: dict[str, Any]) -> None:
     status = metrics["status"]
     lines = [
@@ -791,6 +866,8 @@ def write_report(output_dir: Path, manifest: dict[str, Any], metrics: dict[str, 
         f"- Published input order hash: `{metrics['input_published_order_hash'] or 'none'}`",
         f"- Delivered input order hash: `{metrics['input_delivered_order_hash'] or 'none'}`",
         f"- Recorded odometry messages: {metrics['odom_message_count']}",
+        f"- Recorded registered-cloud messages: {metrics['registered_cloud_message_count']}",
+        f"- Registered cloud / odometry exact timestamp match: {metrics['registered_cloud_matches_odometry']}",
         f"- Odometry sequence hash: `{metrics['odom_sequence_hash'] or 'none'}`",
         f"- Minimum coverage: {manifest['minimum_coverage']:.3f}",
         f"- Odometry / LiDAR coverage: {metrics['odom_coverage_ratio']:.3f}",
@@ -840,12 +917,22 @@ def replay_bag(args: argparse.Namespace, prefix: str, bag_path: Path, output_dir
             [args.lidar_topic, args.imu_topic, args.image_topic],
             args.startup_timeout,
         )
+        record_topics = [args.odom_topic]
+        if args.record_visual_cloud:
+            record_topics.append(args.registered_cloud_topic)
         recorder = start_sourced(
             prefix,
-            ["ros2", "bag", "record", args.odom_topic, "-o", str(odom_dir)],
+            ["ros2", "bag", "record", *record_topics, "-o", str(odom_dir)],
             logs_dir / "record_odom.log",
         )
         wait_for_recorder(prefix, args.odom_topic, recorder, args.startup_timeout)
+        if args.record_visual_cloud:
+            wait_for_recorder(
+                prefix,
+                args.registered_cloud_topic,
+                recorder,
+                args.startup_timeout,
+            )
 
         player_node = f"fast_livo_replay_player_{os.getpid()}_{int(time.time() * 1000)}"
         player_result = output_dir / "input_delivery.json"
@@ -890,7 +977,11 @@ def replay_bag(args: argparse.Namespace, prefix: str, bag_path: Path, output_dir
         terminate_process(recorder)
         frontend_exit_code = terminate_process(frontend)
 
-    metrics = recorded_metrics(odom_dir, args.odom_topic)
+    metrics = recorded_metrics(
+        odom_dir,
+        args.odom_topic,
+        args.registered_cloud_topic,
+    )
     delivery = {}
     delivery_path = output_dir / "input_delivery.json"
     if delivery_path.is_file():
@@ -916,12 +1007,22 @@ def replay_bag(args: argparse.Namespace, prefix: str, bag_path: Path, output_dir
         metrics["odom_message_count"] / input_lidar_count if input_lidar_count else 0.0
     )
     metrics["coverage_passed"] = metrics["odom_coverage_ratio"] >= args.minimum_coverage
+    metrics["registered_cloud_matches_odometry"] = (
+        metrics["registered_cloud_message_count"] == metrics["odom_message_count"]
+        and metrics["odom_message_count"] > 0
+        and metrics["registered_cloud_header_stamp_hash"]
+        == metrics["odom_header_stamp_hash"]
+    )
     metrics["status"] = (
         "PASS"
         if play_exit_code == 0
         and metrics["input_delivery_status"] == "PASS"
         and metrics["odom_message_count"]
         and metrics["coverage_passed"]
+        and (
+            not args.record_visual_cloud
+            or metrics["registered_cloud_matches_odometry"]
+        )
         else "CHECK"
     )
 
@@ -936,6 +1037,8 @@ def replay_bag(args: argparse.Namespace, prefix: str, bag_path: Path, output_dir
         "imu_topic": args.imu_topic,
         "image_topic": args.image_topic,
         "odom_topic": args.odom_topic,
+        "registered_cloud_topic": args.registered_cloud_topic,
+        "record_visual_cloud": args.record_visual_cloud,
         "qos_overrides": str(qos_overrides) if qos_overrides else None,
         "replay_rate": args.replay_rate,
         "read_ahead_queue_size": args.read_ahead_queue_size,
@@ -1057,6 +1160,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--imu-topic", default=DEFAULT_IMU_TOPIC)
     parser.add_argument("--image-topic", default=DEFAULT_IMAGE_TOPIC)
     parser.add_argument("--odom-topic", default=DEFAULT_ODOM_TOPIC)
+    parser.add_argument(
+        "--registered-cloud-topic",
+        default=DEFAULT_REGISTERED_CLOUD_TOPIC,
+        help="World-frame cloud produced by the frontend",
+    )
+    parser.add_argument(
+        "--record-visual-cloud",
+        action="store_true",
+        help=(
+            "Record the frontend's deskewed world-frame cloud with odometry "
+            "for an exact Foxglove export"
+        ),
+    )
     parser.add_argument("--qos-overrides", help="Override rosbag QoS YAML; defaults to <bag>/rosbag_qos.yaml when present")
     parser.add_argument("--ros-setup", default="/opt/ros/humble/setup.bash")
     parser.add_argument("--workspace-setup", help="Workspace install/setup.bash; auto-detected when omitted")

@@ -1288,28 +1288,33 @@ void LIVMapper::publish_frame_world(const rclcpp::Publisher<sensor_msgs::msg::Po
   }
 
   /*** Publish Frame ***/
+  double update_time = LidarMeasures.last_lio_update_time;
+  if (!LidarMeasures.measures.empty())
+  {
+    update_time = LidarMeasures.lio_vio_flg == VIO
+                    ? LidarMeasures.measures.back().vio_time
+                    : LidarMeasures.measures.back().lio_time;
+  }
   sensor_msgs::msg::PointCloud2 laserCloudmsg;
-  if (slam_mode_ == LIVO && LidarMeasures.lio_vio_flg == VIO)
+  if (slam_mode_ == LIVO && LidarMeasures.lio_vio_flg == VIO && !laserCloudWorldRGB->empty())
   {
     pcl::toROSMsg(*laserCloudWorldRGB, laserCloudmsg);
   }
-  if (slam_mode_ == ONLY_LIO || slam_mode_ == ONLY_LO)
+  else
   { 
+    // LIVO still executes LIO updates between visual frames.  Export the
+    // available world-frame scan instead of publishing an empty cloud.
     pcl::toROSMsg(*pcl_w_wait_pub, laserCloudmsg); 
   }
-  laserCloudmsg.header.stamp = this->node->get_clock()->now(); //.fromSec(last_timestamp_lidar);
+  // Foxglove pairs this cloud with odometry and camera data by acquisition
+  // time, so publication/CPU time must not be used here.
+  laserCloudmsg.header.stamp = sec2Stamp(update_time);
   laserCloudmsg.header.frame_id = "camera_init";
   pubLaserCloudFullRes->publish(laserCloudmsg);
 
   /**************** save map ****************/
   /* 1. make sure you have enough memories
   /* 2. noted that pcd save will influence the real-time performences **/
-  double update_time = 0.0;
-  if (LidarMeasures.lio_vio_flg == VIO) {
-    update_time = LidarMeasures.measures.back().vio_time;
-  } else { // LIO / LO
-    update_time = LidarMeasures.measures.back().lio_time;
-  }
   std::stringstream ss_time;
   ss_time << std::fixed << std::setprecision(6) << update_time;
 
@@ -1450,7 +1455,14 @@ void LIVMapper::publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry
 {
   odomAftMapped.header.frame_id = "camera_init";
   odomAftMapped.child_frame_id = "aft_mapped";
-  odomAftMapped.header.stamp = this->node->get_clock()->now(); //.ros::Time()fromSec(last_timestamp_lidar);
+  double pose_time = LidarMeasures.last_lio_update_time;
+  if (!LidarMeasures.measures.empty())
+  {
+    pose_time = LidarMeasures.lio_vio_flg == VIO
+                  ? LidarMeasures.measures.back().vio_time
+                  : LidarMeasures.measures.back().lio_time;
+  }
+  odomAftMapped.header.stamp = sec2Stamp(pose_time);
   set_posestamp(odomAftMapped.pose.pose);
 
   static std::shared_ptr<tf2_ros::TransformBroadcaster> br;
